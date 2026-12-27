@@ -1,33 +1,59 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
+
+from fastapi import FastAPI, Query
+
+from schemas import FeatureVectorChurn
+from dataset import load_dataset, load_dataset_rows
+
 
 # Создаем приложение FastAPI
 app = FastAPI()
 
-
-# Модель входных признаков клиента
-class FeatureVectorChurn(BaseModel):
-    monthly_fee: float
-    usage_hours: float
-    support_requests: int
-    account_age_months: int
-    failed_payments: int
-    region: str
-    device_type: str
-    payment_method: str
-    autopay_enabled: int
-
-# Модель строки обучающего датасета
-class DatasetRowChurn(FeatureVectorChurn):
-    churn: int
 
 # Главный эндпоинт
 @app.get("/")
 def home():
     return {"message": "ml churn service is running"}
 
-# Временный эндпоинт для проверки Pydantic-модели
+
+# Временный эндпоинт второго дня
 @app.post("/predict", response_model=FeatureVectorChurn)
 def predict(features: FeatureVectorChurn):
     return features
 
+
+# Просмотр первых N строк датасета
+@app.get("/dataset/preview")
+def dataset_preview(
+    limit: int = Query(default=5, ge=1, le=100)
+):
+    rows = load_dataset_rows()
+
+    preview = [
+        row.model_dump()
+        for row in rows[:limit]
+    ]
+
+    return {
+        "rows_returned": len(preview),
+        "data": preview
+    }
+
+
+# Информация о датасете
+@app.get("/dataset/info")
+def dataset_info():
+    df = load_dataset()
+
+    churn_counts = df["churn"].value_counts(dropna=False)
+
+    churn_distribution = {
+        str(int(label)) if pd.notna(label) else "missing": int(count)
+        for label, count in churn_counts.items()
+    }
+
+    return {
+        "rows": len(df),
+        "columns": len(df.columns),
+        "column_names": df.columns.tolist(),
+        "churn_distribution": churn_distribution
+    }
