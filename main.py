@@ -9,3 +9,4 @@ app = FastAPI()
 @app.get("/")
 def home():
     return {"message": "ml churn service is running"}
+
