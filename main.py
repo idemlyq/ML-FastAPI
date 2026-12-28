@@ -1,3 +1,8 @@
+from fastapi import FastAPI, Query, HTTPException
+
+from sklearn.metrics import accuracy_score, f1_score
+
+from model import train_churn_model
 
 from fastapi import FastAPI, Query
 import pandas as pd
@@ -91,3 +96,80 @@ def dataset_split_info():
     }
 
 
+
+# Обучение модели churn
+@app.post("/model/train")
+def train_model_endpoint():
+
+    # Загружаем датасет
+    try:
+        df = load_dataset()
+
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=404,
+            detail=str(error),
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        )
+
+    # Проверяем, что датасет не пустой
+    if df.empty:
+        raise HTTPException(
+            status_code=400,
+            detail="Dataset is empty",
+        )
+
+    # Подготавливаем train и test
+    try:
+        X_train, X_test, y_train, y_test = prepare_data(df)
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot prepare dataset: {error}",
+        )
+
+    # Проверяем, что в обучающей выборке есть оба класса
+    if y_train.nunique() < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="Training dataset must contain both churn classes",
+        )
+
+    # Обучаем модель
+    try:
+        model = train_churn_model(X_train, y_train)
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Model training failed: {error}",
+        )
+
+    # Получаем предсказания на тестовой выборке
+    y_pred = model.predict(X_test)
+
+    # Рассчитываем метрики
+    accuracy = accuracy_score(y_test, y_pred)
+
+    f1 = f1_score(
+        y_test,
+        y_pred,
+        zero_division=0,
+    )
+
+    return {
+        "message": "Model training completed successfully",
+        "model": "LogisticRegression",
+        "train_rows": len(X_train),
+        "test_rows": len(X_test),
+        "metrics": {
+            "accuracy": round(float(accuracy), 4),
+            "f1": round(float(f1), 4),
+        },
+    }
