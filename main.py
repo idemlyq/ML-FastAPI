@@ -1,17 +1,48 @@
-from fastapi import FastAPI, Query, HTTPException
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
+from fastapi import FastAPI, Query, HTTPException
 from sklearn.metrics import accuracy_score, f1_score
 
-from model import train_churn_model
-
-from fastapi import FastAPI, Query
-import pandas as pd
 from schemas import FeatureVectorChurn
 from dataset import load_dataset, load_dataset_rows
 from preprocessing import prepare_data
+from model import train_churn_model
+from model_storage import save_churn_model, load_churn_model
+from model_state import model_state
 
-# Создаем приложение FastAPI
-app = FastAPI()
+
+# Загружаем сохранённую модель при запуске приложения
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        saved_data = load_churn_model()
+
+        if saved_data is not None:
+            model_state["model"] = saved_data["model"]
+            model_state["trained_at"] = saved_data["trained_at"]
+            model_state["metrics"] = saved_data["metrics"]
+
+            print("Churn model loaded successfully")
+
+        else:
+            print("Saved churn model not found")
+
+    except Exception as error:
+        # Если файл повреждён или несовместим,
+        # приложение всё равно сможет запуститься
+        model_state["model"] = None
+        model_state["trained_at"] = None
+        model_state["metrics"] = None
+
+        print(f"Failed to load churn model: {error}")
+
+    yield
+
+
+# Создаём приложение FastAPI
+app = FastAPI(lifespan=lifespan)
+
 
 
 # Главный эндпоинт
@@ -97,7 +128,8 @@ def dataset_split_info():
 
 
 
-# Обучение модели churn
+
+# Обучение и сохранение модели churn
 @app.post("/model/train")
 def train_model_endpoint():
 
@@ -134,7 +166,7 @@ def train_model_endpoint():
             detail=f"Cannot prepare dataset: {error}",
         )
 
-    # Проверяем, что в обучающей выборке есть оба класса
+    # Проверяем наличие двух классов в train
     if y_train.nunique() < 2:
         raise HTTPException(
             status_code=400,
@@ -151,7 +183,7 @@ def train_model_endpoint():
             detail=f"Model training failed: {error}",
         )
 
-    # Получаем предсказания на тестовой выборке
+    # Делаем предсказания на тестовой выборке
     y_pred = model.predict(X_test)
 
     # Рассчитываем метрики
@@ -163,13 +195,52 @@ def train_model_endpoint():
         zero_division=0,
     )
 
+    metrics = {
+        "accuracy": round(float(accuracy), 4),
+        "f1": round(float(f1), 4),
+    }
+
+    # Фиксируем время обучения
+    trained_at = datetime.now(timezone.utc).isoformat()
+
+    # Сохраняем модель и метрики на диск
+    try:
+        save_churn_model(
+            model=model,
+            trained_at=trained_at,
+            metrics=metrics,
+        )
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to save model: {error}",
+        )
+
+    # Обновляем состояние приложения
+    model_state["model"] = model
+    model_state["trained_at"] = trained_at
+    model_state["metrics"] = metrics
+
     return {
-        "message": "Model training completed successfully",
+        "message": "Model trained and saved successfully",
         "model": "LogisticRegression",
         "train_rows": len(X_train),
         "test_rows": len(X_test),
-        "metrics": {
-            "accuracy": round(float(accuracy), 4),
-            "f1": round(float(f1), 4),
-        },
+        "trained_at": trained_at,
+        "metrics": metrics,
+    }
+
+
+# Проверка состояния обученной модели
+@app.get("/model/status")
+def model_status_endpoint():
+
+    # Проверяем, загружена ли модель
+    is_trained = model_state["model"] is not None
+
+    return {
+        "is_trained": is_trained,
+        "trained_at": model_state["trained_at"],
+        "metrics": model_state["metrics"],
     }
