@@ -1,5 +1,4 @@
-from pydantic import BaseModel
-
+from pydantic import BaseModel, Field
 
 # Модель входных признаков клиента
 class FeatureVectorChurn(BaseModel):
@@ -17,3 +16,17 @@ class FeatureVectorChurn(BaseModel):
 # Модель строки обучающего датасета
 class DatasetRowChurn(FeatureVectorChurn):
     churn: int
+
+class PredictionResponseChurn(BaseModel):
+    churn: int = Field(
+        description="Предсказанный класс: 0 — клиент останется, 1 — клиент уйдёт",
+        examples=[1],
+    )
+    probability_stay: float = Field(
+        description="Вероятность того, что клиент останется",
+        examples=[0.25],
+    )
+    probability_churn: float = Field(
+        description="Вероятность оттока клиента",
+        examples=[0.75],
+    )

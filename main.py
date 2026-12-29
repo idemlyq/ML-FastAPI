@@ -1,10 +1,13 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import pandas as pd
 
-from fastapi import FastAPI, Query, HTTPException
+from fastapi import FastAPI, Query, HTTPException, Body
 from sklearn.metrics import accuracy_score, f1_score
-
-from schemas import FeatureVectorChurn
+from schemas import (
+    FeatureVectorChurn,
+    PredictionResponseChurn,
+)
 from dataset import load_dataset, load_dataset_rows
 from preprocessing import prepare_data
 from model import train_churn_model
@@ -51,10 +54,76 @@ def home():
     return {"message": "ml churn service is running"}
 
 
-# Временный эндпоинт второго дня
-@app.post("/predict", response_model=FeatureVectorChurn)
-def predict(features: FeatureVectorChurn):
-    return features
+@app.post(
+    "/predict",
+    response_model=PredictionResponseChurn | list[PredictionResponseChurn],
+    summary="Predict customer churn",
+    description=(
+        "Predicts whether one customer or multiple customers "
+        "will leave the service. Returns predicted classes "
+        "and probabilities."
+    ),
+)
+def predict_churn(
+    payload: FeatureVectorChurn | list[FeatureVectorChurn] = Body(...)
+):
+    model = model_state["model"]
+
+    if model is None:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Churn model is not trained. "
+                "Please train the model using POST /model/train."
+            ),
+        )
+
+    # Приводим один объект или список объектов к единому формату
+    customers = payload if isinstance(payload, list) else [payload]
+
+    if not customers:
+        raise HTTPException(
+            status_code=400,
+            detail="Customer list must not be empty",
+        )
+
+    # Преобразуем Pydantic-модели в DataFrame
+    input_data = pd.DataFrame(
+        [customer.model_dump() for customer in customers]
+    )
+
+    # Получаем предсказанные классы
+    predictions = model.predict(input_data)
+
+    # Получаем вероятности классов
+    probabilities = model.predict_proba(input_data)
+
+    # Находим позиции классов 0 и 1
+    classes = list(model.classes_)
+    stay_index = classes.index(0)
+    churn_index = classes.index(1)
+
+    results = []
+
+    for prediction, probability in zip(predictions, probabilities):
+        results.append(
+            PredictionResponseChurn(
+                churn=int(prediction),
+                probability_stay=round(
+                    float(probability[stay_index]), 4
+                ),
+                probability_churn=round(
+                    float(probability[churn_index]), 4
+                ),
+            )
+        )
+
+    # Если передали одного клиента, возвращаем один объект
+    if isinstance(payload, FeatureVectorChurn):
+        return results[0]
+
+    # Если передали список, возвращаем список
+    return results
 
 
 # Просмотр первых N строк датасета
