@@ -7,6 +7,7 @@ from sklearn.metrics import accuracy_score, f1_score
 from schemas import (
     FeatureVectorChurn,
     PredictionResponseChurn,
+    TrainingConfigChurn,
 )
 from dataset import load_dataset, load_dataset_rows
 from preprocessing import prepare_data
@@ -25,6 +26,10 @@ async def lifespan(app: FastAPI):
             model_state["model"] = saved_data["model"]
             model_state["trained_at"] = saved_data["trained_at"]
             model_state["metrics"] = saved_data["metrics"]
+            model_state["model_type"] = saved_data.get("model_type")
+            model_state["hyperparameters"] = saved_data.get(
+                "hyperparameters"
+            )
 
             print("Churn model loaded successfully")
 
@@ -32,11 +37,13 @@ async def lifespan(app: FastAPI):
             print("Saved churn model not found")
 
     except Exception as error:
-        # Если файл повреждён или несовместим,
-        # приложение всё равно сможет запуститься
-        model_state["model"] = None
-        model_state["trained_at"] = None
-        model_state["metrics"] = None
+        model_state.update({
+            "model": None,
+            "trained_at": None,
+            "metrics": None,
+            "model_type": None,
+            "hyperparameters": None,
+        })
 
         print(f"Failed to load churn model: {error}")
 
@@ -200,9 +207,7 @@ def dataset_split_info():
 
 # Обучение и сохранение модели churn
 @app.post("/model/train")
-def train_model_endpoint():
-
-    # Загружаем датасет
+def train_model_endpoint(config: TrainingConfigChurn):
     try:
         df = load_dataset()
 
@@ -218,14 +223,12 @@ def train_model_endpoint():
             detail=str(error),
         )
 
-    # Проверяем, что датасет не пустой
     if df.empty:
         raise HTTPException(
             status_code=400,
             detail="Dataset is empty",
         )
 
-    # Подготавливаем train и test
     try:
         X_train, X_test, y_train, y_test = prepare_data(df)
 
@@ -235,29 +238,29 @@ def train_model_endpoint():
             detail=f"Cannot prepare dataset: {error}",
         )
 
-    # Проверяем наличие двух классов в train
     if y_train.nunique() < 2:
         raise HTTPException(
             status_code=400,
             detail="Training dataset must contain both churn classes",
         )
 
-    # Обучаем модель
     try:
-        model = train_churn_model(X_train, y_train)
+        model = train_churn_model(
+            X_train=X_train,
+            y_train=y_train,
+            model_type=config.model_type,
+            hyperparameters=config.hyperparameters,
+        )
 
-    except ValueError as error:
+    except (ValueError, TypeError) as error:
         raise HTTPException(
             status_code=400,
             detail=f"Model training failed: {error}",
         )
 
-    # Делаем предсказания на тестовой выборке
     y_pred = model.predict(X_test)
 
-    # Рассчитываем метрики
     accuracy = accuracy_score(y_test, y_pred)
-
     f1 = f1_score(
         y_test,
         y_pred,
@@ -269,15 +272,15 @@ def train_model_endpoint():
         "f1": round(float(f1), 4),
     }
 
-    # Фиксируем время обучения
     trained_at = datetime.now(timezone.utc).isoformat()
 
-    # Сохраняем модель и метрики на диск
     try:
         save_churn_model(
             model=model,
             trained_at=trained_at,
             metrics=metrics,
+            model_type=config.model_type,
+            hyperparameters=config.hyperparameters,
         )
 
     except Exception as error:
@@ -286,14 +289,16 @@ def train_model_endpoint():
             detail=f"Failed to save model: {error}",
         )
 
-    # Обновляем состояние приложения
     model_state["model"] = model
     model_state["trained_at"] = trained_at
     model_state["metrics"] = metrics
+    model_state["model_type"] = config.model_type
+    model_state["hyperparameters"] = config.hyperparameters
 
     return {
         "message": "Model trained and saved successfully",
-        "model": "LogisticRegression",
+        "model_type": config.model_type,
+        "hyperparameters": config.hyperparameters,
         "train_rows": len(X_train),
         "test_rows": len(X_test),
         "trained_at": trained_at,
@@ -304,12 +309,12 @@ def train_model_endpoint():
 # Проверка состояния обученной модели
 @app.get("/model/status")
 def model_status_endpoint():
-
-    # Проверяем, загружена ли модель
     is_trained = model_state["model"] is not None
 
     return {
         "is_trained": is_trained,
         "trained_at": model_state["trained_at"],
         "metrics": model_state["metrics"],
+        "model_type": model_state["model_type"],
+        "hyperparameters": model_state["hyperparameters"],
     }

@@ -1,3 +1,4 @@
+from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 # Модель входных признаков клиента
@@ -29,4 +30,15 @@ class PredictionResponseChurn(BaseModel):
     probability_churn: float = Field(
         description="Вероятность оттока клиента",
         examples=[0.75],
+    )
+
+class TrainingConfigChurn(BaseModel):
+    model_type: Literal["logreg", "random_forest"] = Field(
+        default="logreg",
+        description="Type of machine learning model",
+    )
+
+    hyperparameters: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Hyperparameters for the selected model",
     )
