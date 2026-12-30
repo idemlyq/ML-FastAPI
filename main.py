@@ -10,7 +10,12 @@ from schemas import (
     TrainingConfigChurn,
 )
 from dataset import load_dataset, load_dataset_rows
-from preprocessing import prepare_data
+from preprocessing import (
+    prepare_data,
+    FEATURE_COLUMNS,
+    NUMERICAL_FEATURES,
+    CATEGORICAL_FEATURES,
+)
 from model import train_churn_model
 from model_storage import save_churn_model, load_churn_model
 from model_state import model_state
@@ -96,7 +101,8 @@ def predict_churn(
 
     # Преобразуем Pydantic-модели в DataFrame
     input_data = pd.DataFrame(
-        [customer.model_dump() for customer in customers]
+        [customer.model_dump() for customer in customers],
+        columns=FEATURE_COLUMNS,
     )
 
     # Получаем предсказанные классы
@@ -317,4 +323,75 @@ def model_status_endpoint():
         "metrics": model_state["metrics"],
         "model_type": model_state["model_type"],
         "hyperparameters": model_state["hyperparameters"],
+    }
+
+@app.get("/model/schema")
+def model_schema_endpoint():
+
+    return {
+        "model_name": "Churn Prediction Model",
+        "target": {
+            "name": "churn",
+            "description": (
+                "Customer churn: "
+                "0 - customer stays, "
+                "1 - customer leaves"
+            ),
+        },
+        "features": [
+            {
+                "name": "monthly_fee",
+                "type": "float",
+                "description": "Monthly customer fee",
+                "example": 1200.0,
+            },
+            {
+                "name": "usage_hours",
+                "type": "float",
+                "description": "Monthly usage hours",
+                "example": 50.0,
+            },
+            {
+                "name": "support_requests",
+                "type": "integer",
+                "description": "Number of support requests",
+                "example": 2,
+            },
+            {
+                "name": "account_age_months",
+                "type": "integer",
+                "description": "Account age in months",
+                "example": 12,
+            },
+            {
+                "name": "failed_payments",
+                "type": "integer",
+                "description": "Number of failed payments",
+                "example": 1,
+            },
+            {
+                "name": "autopay_enabled",
+                "type": "integer",
+                "description": "Autopay enabled: 0 or 1",
+                "example": 1,
+            },
+            {
+                "name": "region",
+                "type": "string",
+                "description": "Customer region",
+                "example": "Moscow",
+            },
+            {
+                "name": "device_type",
+                "type": "string",
+                "description": "Customer device type",
+                "example": "Mobile",
+            },
+            {
+                "name": "payment_method",
+                "type": "string",
+                "description": "Customer payment method",
+                "example": "Card",
+            },
+        ],
     }

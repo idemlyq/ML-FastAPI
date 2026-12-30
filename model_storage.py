@@ -32,3 +32,4 @@ def load_churn_model():
         return None
 
     return joblib.load(MODEL_PATH)
+

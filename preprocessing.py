@@ -1,9 +1,8 @@
-
 import pandas as pd
+
 from sklearn.model_selection import train_test_split
 
 
-# Целевая переменная
 TARGET_COLUMN = "churn"
 
 
@@ -26,7 +25,12 @@ CATEGORICAL_FEATURES = [
 ]
 
 
-# Подготовка данных и разбиение на train/test
+# Все признаки модели в едином порядке
+FEATURE_COLUMNS = (
+    NUMERICAL_FEATURES + CATEGORICAL_FEATURES
+)
+
+
 def prepare_data(
     df: pd.DataFrame,
     test_size: float = 0.2,
@@ -34,22 +38,43 @@ def prepare_data(
 ):
     df = df.copy()
 
-    # Удаляем строки, в которых отсутствует целевая переменная
+    # Проверяем наличие всех необходимых колонок
+    required_columns = FEATURE_COLUMNS + [TARGET_COLUMN]
+
+    missing_columns = [
+        column
+        for column in required_columns
+        if column not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(
+            f"Missing columns in dataset: {missing_columns}"
+        )
+
+    # Удаляем строки без целевой переменной
     df = df.dropna(subset=[TARGET_COLUMN])
 
     # Проверяем значения целевой переменной
     if not df[TARGET_COLUMN].isin([0, 1]).all():
-        raise ValueError("Column churn must contain only 0 and 1")
+        raise ValueError(
+            "Column churn must contain only 0 and 1"
+        )
 
-    # Отделяем признаки X от целевой переменной y
-    X = df[NUMERICAL_FEATURES + CATEGORICAL_FEATURES].copy()
+    # Выделяем признаки
+    X = df[FEATURE_COLUMNS].copy()
+
+    # Преобразуем числовые признаки в числа
+    for column in NUMERICAL_FEATURES:
+        X[column] = pd.to_numeric(
+            X[column],
+            errors="raise",
+        )
+
+    # Выделяем целевую переменную
     y = df[TARGET_COLUMN].astype(int)
 
-    # Приводим числовые признаки к числовому формату
-    for column in NUMERICAL_FEATURES:
-        X[column] = pd.to_numeric(X[column], errors="raise")
-
-    # Разделяем данные на train и test
+    # Разделяем данные на обучающую и тестовую выборки
     X_train, X_test, y_train, y_test = train_test_split(
         X,
         y,
@@ -57,29 +82,5 @@ def prepare_data(
         random_state=random_state,
         stratify=y,
     )
-
-    # Обрабатываем пропуски в числовых признаках
-    # Значения для заполнения рассчитываются только по train
-    for column in NUMERICAL_FEATURES:
-        median_value = X_train[column].median()
-
-        if pd.isna(median_value):
-            median_value = 0
-
-        X_train[column] = X_train[column].fillna(median_value)
-        X_test[column] = X_test[column].fillna(median_value)
-
-    # Обрабатываем пропуски в категориальных признаках
-    # Используем наиболее часто встречающееся значение из train
-    for column in CATEGORICAL_FEATURES:
-        mode_values = X_train[column].mode(dropna=True)
-
-        if mode_values.empty:
-            fill_value = "Unknown"
-        else:
-            fill_value = mode_values.iloc[0]
-
-        X_train[column] = X_train[column].fillna(fill_value)
-        X_test[column] = X_test[column].fillna(fill_value)
 
     return X_train, X_test, y_train, y_test
