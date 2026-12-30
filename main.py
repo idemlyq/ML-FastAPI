@@ -1,13 +1,19 @@
+import logging
+
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import pandas as pd
 
-from fastapi import FastAPI, Query, HTTPException, Body
+from fastapi import FastAPI, Query, HTTPException, Body, Request
 from sklearn.metrics import accuracy_score, f1_score
 from schemas import (
     FeatureVectorChurn,
     PredictionResponseChurn,
     TrainingConfigChurn,
+    ErrorResponse,
 )
 from dataset import load_dataset, load_dataset_rows
 from preprocessing import (
@@ -20,6 +26,9 @@ from model import train_churn_model
 from model_storage import save_churn_model, load_churn_model
 from model_state import model_state
 
+logging.basicConfig(level=logging.INFO)
+
+logger = logging.getLogger(__name__)
 
 # Загружаем сохранённую модель при запуске приложения
 @asynccontextmanager
@@ -58,6 +67,28 @@ async def lifespan(app: FastAPI):
 # Создаём приложение FastAPI
 app = FastAPI(lifespan=lifespan)
 
+@app.exception_handler(HTTPException)
+async def http_exception_handler(
+    request: Request,
+    exc: HTTPException,
+):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "code": f"HTTP_{exc.status_code}",
+            "message": (
+                exc.detail
+                if isinstance(exc.detail, str)
+                else "HTTP request error"
+            ),
+            "details": (
+                exc.detail
+                if not isinstance(exc.detail, str)
+                else None
+            ),
+        },
+        headers=exc.headers,
+    )
 
 
 # Главный эндпоинт
@@ -72,9 +103,22 @@ def home():
     summary="Predict customer churn",
     description=(
         "Predicts whether one customer or multiple customers "
-        "will leave the service. Returns predicted classes "
-        "and probabilities."
+        "will leave the service."
     ),
+    responses={
+        422: {
+            "model": ErrorResponse,
+            "description": "Invalid customer data",
+        },
+        500: {
+            "model": ErrorResponse,
+            "description": "Prediction failed",
+        },
+        503: {
+            "model": ErrorResponse,
+            "description": "Model is not trained",
+        },
+    },
 )
 def predict_churn(
     payload: FeatureVectorChurn | list[FeatureVectorChurn] = Body(...)
@@ -106,15 +150,55 @@ def predict_churn(
     )
 
     # Получаем предсказанные классы
-    predictions = model.predict(input_data)
+    try:
+        predictions = model.predict(input_data)
+        probabilities = model.predict_proba(input_data)
 
-    # Получаем вероятности классов
-    probabilities = model.predict_proba(input_data)
+    except Exception:
+        logger.exception("Churn prediction failed")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to generate churn prediction",
+        )
 
     # Находим позиции классов 0 и 1
-    classes = list(model.classes_)
-    stay_index = classes.index(0)
-    churn_index = classes.index(1)
+    try:
+        predictions = model.predict(input_data)
+        probabilities = model.predict_proba(input_data)
+
+        classes = list(model.classes_)
+
+        stay_index = classes.index(0)
+        churn_index = classes.index(1)
+
+        results = []
+
+        for prediction, probability in zip(
+                predictions,
+                probabilities,
+        ):
+            results.append(
+                PredictionResponseChurn(
+                    churn=int(prediction),
+                    probability_stay=round(
+                        float(probability[stay_index]),
+                        4,
+                    ),
+                    probability_churn=round(
+                        float(probability[churn_index]),
+                        4,
+                    ),
+                )
+            )
+
+    except Exception:
+        logger.exception("Churn prediction failed")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to generate churn prediction",
+        )
 
     results = []
 
@@ -212,7 +296,27 @@ def dataset_split_info():
 
 
 # Обучение и сохранение модели churn
-@app.post("/model/train")
+@app.post(
+    "/model/train",
+    responses={
+        400: {
+            "model": ErrorResponse,
+            "description": "Dataset or model training error",
+        },
+        404: {
+            "model": ErrorResponse,
+            "description": "Dataset not found",
+        },
+        422: {
+            "model": ErrorResponse,
+            "description": "Invalid training configuration",
+        },
+        500: {
+            "model": ErrorResponse,
+            "description": "Failed to save model or internal server error",
+        },
+    },
+)
 def train_model_endpoint(config: TrainingConfigChurn):
     try:
         df = load_dataset()
@@ -395,3 +499,53 @@ def model_schema_endpoint():
             },
         ],
     }
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    request: Request,
+    exc: RequestValidationError,
+):
+    details = []
+
+    for error in exc.errors():
+        field = ".".join(
+            str(part)
+            for part in error["loc"]
+            if part != "body"
+        )
+
+        details.append({
+            "field": field,
+            "message": error["msg"],
+        })
+
+    return JSONResponse(
+        status_code=422,
+        content={
+            "code": "VALIDATION_ERROR",
+            "message": "Request validation failed",
+            "details": details,
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def general_exception_handler(
+    request: Request,
+    exc: Exception,
+):
+    logger.exception(
+        "Unhandled error while processing %s %s",
+        request.method,
+        request.url.path,
+    )
+
+    return JSONResponse(
+        status_code=500,
+        content={
+            "code": "INTERNAL_SERVER_ERROR",
+            "message": "An unexpected server error occurred",
+            "details": None,
+        },
+    )

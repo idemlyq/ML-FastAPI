@@ -1,8 +1,11 @@
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Any
 
 # Модель входных признаков клиента
 class FeatureVectorChurn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     monthly_fee: float
     usage_hours: float
     support_requests: int
@@ -11,8 +14,7 @@ class FeatureVectorChurn(BaseModel):
     region: str
     device_type: str
     payment_method: str
-    autopay_enabled: int
-
+    autopay_enabled: int = Field(ge=0, le=1)
 
 # Модель строки обучающего датасета
 class DatasetRowChurn(FeatureVectorChurn):
@@ -42,3 +44,13 @@ class TrainingConfigChurn(BaseModel):
         default_factory=dict,
         description="Hyperparameters for the selected model",
     )
+
+class ErrorDetail(BaseModel):
+    field: str | None = None
+    message: str
+
+
+class ErrorResponse(BaseModel):
+    code: str
+    message: str
+    details: Any = None
